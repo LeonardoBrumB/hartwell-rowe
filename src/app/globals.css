@@ -98,3 +98,16 @@
 @media (min-width: 768px) { .matters { grid-template-columns: 1fr 1fr; } .path { grid-template-columns: repeat(3, 1fr); } .ps { grid-template-columns: repeat(3, 1fr); } }
 @media (max-width: 767px) { .path::before { display: none; } }
 @media (max-width: 639px) { .time-panel { position: fixed; left: 12px; right: 12px; bottom: 12px; grid-template-columns: repeat(3, 1fr); max-height: 60dvh; } .tabs { padding-left: 0; flex-wrap: nowrap; overflow-x: auto; } .folder-tab { flex: none; } }
+
+/* 25/12: a linha das etapas é desenhada pela rolagem e cada selo é carimbado na sua vez */
+@supports (animation-timeline: view()) {
+  @media (prefers-reduced-motion: no-preference) {
+    .path { view-timeline: --path block; }
+    .path::before { transition: none; animation: draw-path linear both; animation-timeline: --path; animation-range: entry 40% cover 55%; }
+    .path li .seal { animation: stamp linear both; animation-timeline: view(); animation-range: entry 30% cover 35%; }
+    .path li:nth-child(2) .seal { animation-range: entry 70% cover 42%; }
+    .path li:nth-child(3) .seal { animation-range: entry 100% cover 50%; }
+  }
+}
+@keyframes draw-path { from { scale: 0 1; } to { scale: 1 1; } }
+@keyframes stamp { from { background: var(--paper2); color: var(--soft); scale: 1.35; } to { scale: 1; } }
