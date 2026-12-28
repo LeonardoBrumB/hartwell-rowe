@@ -1,9 +1,14 @@
 "use client";
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useState } from "react";
 import TimePicker, { label } from "@/components/TimePicker";
 import { areas, situations } from "@/components/data";
 
-type Meeting = { id: number; topic: string; who: string; how: string; name: string; at: number };
+type Meeting = { ref: string; topic: string; who: string; how: string; name: string; at: number };
+type Busy = { person: string; date: string; start: number };
+const STORE = "hartwell-bookings";
+const api = (path: string, body: object) => fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+const dateKey = (t: number) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+const keep = (list: Meeting[]) => { try { localStorage.setItem(STORE, JSON.stringify(list)); } catch {} };
 const hows = ["Video call", "In the office", "Phone"];
 const lawyers = ["Hartwell", "Rowe"];
 const dayText = (d: Date) => d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
@@ -37,8 +42,27 @@ export default function Firm() {
   const [error, setError] = useState("");
   const [sent, setSent] = useState(false);
   const [meetings, setMeetings] = useState<Meeting[]>([]);
-  const [asking, setAsking] = useState(0);
-  const [now, setNow] = useState(0);
+  const [asking, setAsking] = useState("");
+  const [busy, setBusy] = useState<Busy[]>([]);
+  const [sending, setSending] = useState(false);
+
+  const loadBusy = useCallback(async () => {
+    try {
+      const r = await fetch("/api/booking", { cache: "no-store" });
+      if (!r.ok) throw new Error();
+      setBusy((await r.json()).busy);
+    } catch { setError("Online booking is unavailable right now. Please call us."); }
+  }, []);
+  // bookings made on this device: the server says which ones are still on
+  useEffect(() => {
+    loadBusy();
+    let list: Meeting[] = [];
+    try { list = JSON.parse(localStorage.getItem(STORE) ?? "[]"); } catch {}
+    Promise.all(list.filter((m) => m.at > Date.now()).map(async (m) => {
+      const r = await api("/api/booking/manage", { ref: m.ref });
+      return r.ok && (await r.json()).status === "active" ? m : null;
+    })).then((x) => { const on = x.filter((m): m is Meeting => !!m); setMeetings(on); keep(on); }).catch(() => {});
+  }, [loadBusy]);
   const [toast, setToast] = useState<{ id: number; title: string; text: string } | null>(null);
 
   useEffect(() => {
@@ -51,8 +75,6 @@ export default function Firm() {
       if (d.getDay() !== 0 && d.getDay() !== 6 && !holiday) list.push(d);
     }
     setDays(list);
-    const t = setInterval(() => setNow(Date.now()), 30000);
-    return () => clearInterval(t);
   }, []);
   useEffect(() => { if (!sent) return; const t = setTimeout(() => setSent(false), 5000); return () => clearTimeout(t); }, [sent]);
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(null), 5000); return () => clearTimeout(t); }, [toast]);
@@ -60,30 +82,51 @@ export default function Firm() {
   const changed = () => { setError(""); setSent(false); };
   const ask = (id: string, text = "") => { setTopic(id); if (text) setNote(`I have a question about: ${text.toLowerCase()}.`); changed(); scrollTo_("book"); };
   // one calendar per attorney: a booked day and time is closed for that attorney, whatever the topic
-  const takenOn = (d: number, w = who) => meetings.filter((m) => m.who === w).map((m) => new Date(m.at)).filter((x) => new Date(x).setHours(0, 0, 0, 0) === d).map((x) => x.getHours() * 60 + x.getMinutes());
+  const takenOn = (d: number, w = who) => (d ? busy.filter((b) => b.person === w && b.date === dateKey(d)).map((b) => b.start) : []);
   const s = situations.find((x) => x.id === situation)!;
   const a = areas.find((x) => x.id === area)!;
 
-  const book = (e: FormEvent<HTMLFormElement>) => {
+  const book = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (sent) return;
+    if (sent || sending) return;
     if (!topic) return setError("Choose a topic first.");
     if (!who) return setError("Choose an attorney first.");
     if (!how) return setError("Choose how to meet first.");
     if (!day) return setError("Choose a day first.");
     if (!time) return setError("Choose a time first.");
-    if (takenOn(day).includes(time)) return setError("That time is already booked with this attorney. Choose another one.");
-    const at = new Date(day);
-    at.setHours(Math.floor(time / 60), time % 60, 0, 0);
-    const name = String(new FormData(e.currentTarget).get("name")).trim();
+    const form = e.currentTarget, data = new FormData(form);
+    const name = String(data.get("name")).trim();
     if (!name) return setError("Enter your name first.");
-    const id = Date.now();
-    setNow(id);
-    setMeetings((l) => [{ id, topic, who, how, name, at: at.getTime() }, ...l]);
-    setToast({ id, title: "Consultation requested", text: `${areaName(topic)} with ${who}, ${dayText(at)} at ${label(time)}.` });
-    e.currentTarget.reset();
-    setTopic(""); setWho(""); setHow(""); setDay(0); setTime(0); setNote(""); setError("");
-    setSent(true);
+    if (!data.get("consent")) return setError("Please tick the box to agree before booking.");
+    setSending(true); setError("");
+    try {
+      const r = await api("/api/booking", { service: topic, person: who, how, date: dateKey(day), start: time, name, email: data.get("email"), phone: data.get("phone"), note, website: data.get("website"), consent: true });
+      const j = await r.json();
+      if (!r.ok) {
+        if (j.taken) { setTime(0); await loadBusy(); }
+        return setError(j.error);
+      }
+      const at = new Date(day);
+      at.setHours(Math.floor(time / 60), time % 60, 0, 0);
+      const list = [{ ref: j.ref, topic, who, how, name, at: at.getTime() }, ...meetings];
+      setMeetings(list); keep(list);
+      setToast({ id: Date.now(), title: "Consultation booked", text: `${areaName(topic)} with ${who}, ${dayText(at)} at ${label(time)}.` });
+      form.reset();
+      setTopic(""); setWho(""); setHow(""); setDay(0); setTime(0); setNote("");
+      setSent(true);
+      loadBusy();
+    } catch { setError("We could not reach the server. Check your connection and try again."); }
+    finally { setSending(false); }
+  };
+
+  const cancelMeeting = async (ref: string) => {
+    const r = await api("/api/booking/manage", { ref, action: "cancel" });
+    const j = await r.json();
+    setAsking("");
+    if (!r.ok) return setToast({ id: Date.now(), title: "Not cancelled", text: j.error });
+    const list = meetings.filter((x) => x.ref !== ref);
+    setMeetings(list); keep(list); loadBusy();
+    setToast({ id: Date.now(), title: "Cancelled", text: "That time is free again." });
   };
 
   return (
@@ -186,34 +229,37 @@ export default function Firm() {
               <label className="grid"><span className="legend">Name</span><input name="name" className="field" autoComplete="name" required /></label>
               <label className="grid"><span className="legend">Email</span><input name="email" type="email" className="field" autoComplete="email" required /></label>
             </div>
+            {how === "Phone" && <label className="grid"><span className="legend">Phone number</span><input name="phone" type="tel" className="field" autoComplete="tel" required /></label>}
             <label className="grid"><span className="legend">What is going on? (optional)</span><textarea name="note" className="field" rows={3} value={note} onChange={(e) => setNote(e.target.value)} /></label>
-            <button className={`btn justify-self-start ${sent ? "done" : ""}`} aria-disabled={sent}>{sent ? "Requested" : "Request consultation"}</button>
+            <input name="website" tabIndex={-1} autoComplete="off" aria-hidden="true" className="absolute -left-[9999px] size-px" />
+            <label className="flex items-start gap-3 text-sm"><input type="checkbox" name="consent" className="mt-1 size-5" /><span>I agree that these details are stored to manage the booking and deleted 30 days after the date. This is a concept firm: no real meeting takes place.</span></label>
+            <button className={`btn justify-self-start ${sent ? "done" : ""}`} aria-disabled={sent || sending}>{sending ? "Booking..." : sent ? "Booked" : "Book consultation"}</button>
             {error && <p role="alert" className="m-0 font-semibold">{error}</p>}
           </form>
 
           <div className="min-w-0">
             <h3 className="m-0 text-3xl">Your consultations</h3>
-            {meetings.length === 0 ? <p className="mt-4 text-white/75">Nothing booked yet. Your requests show up here.</p> : (
+            {meetings.length === 0 ? <p className="mt-4 text-white/75">Nothing booked yet. Your consultations show up here.</p> : (
               <ul className="mt-5 grid list-none gap-4 p-0">
                 {meetings.map((m) => {
                   const at = new Date(m.at);
                   return (
-                    <li key={m.id} className="ticket">
+                    <li key={m.ref} className="ticket">
                       <p className="m-0 font-display text-2xl">{areaName(m.topic)}</p>
                       <p className="mt-1 mb-0">{dayText(at)} at {label(at.getHours() * 60 + at.getMinutes())}, {m.how.toLowerCase()} with {m.who}, for {m.name}</p>
-                      {m.at - now < 2 * 60 * 60 * 1000 ? <p className="mb-0 text-sm">Less than 2 hours to go, so this can no longer be cancelled.</p> : asking === m.id ? (
+                      {asking === m.ref ? (
                         <div className="mt-4 flex flex-wrap items-center gap-3">
                           <b className="w-full">Cancel this consultation?</b>
-                          <button type="button" className="btn" onClick={() => { setMeetings((l) => l.filter((x) => x.id !== m.id)); setAsking(0); setToast({ id: Date.now(), title: "Cancelled", text: "That time is free again." }); }}>Yes, cancel</button>
-                          <button type="button" className="btn btn-line" onClick={() => setAsking(0)}>Keep it</button>
+                          <button type="button" className="btn" onClick={() => cancelMeeting(m.ref)}>Yes, cancel</button>
+                          <button type="button" className="btn btn-line" onClick={() => setAsking("")}>Keep it</button>
                         </div>
-                      ) : <button type="button" className="btn btn-line mt-4" onClick={() => { setNow(Date.now()); setAsking(m.id); }}>Cancel consultation</button>}
+                      ) : <button type="button" className="btn btn-line mt-4" onClick={() => setAsking(m.ref)}>Cancel consultation</button>}
                     </li>
                   );
                 })}
               </ul>
             )}
-            <p className="mt-6 text-sm text-white/75">You can cancel up to 2 hours before. This is a concept website: nothing you type here is sent or saved.</p>
+            <p className="mt-6 text-sm text-white/75">You can cancel from this device up to 2 hours before. This is a concept website for a firm that does not exist.</p>
           </div>
         </div>
       </section>
