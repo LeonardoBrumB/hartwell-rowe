@@ -120,10 +120,11 @@ export default function Firm() {
   };
 
   const cancelMeeting = async (ref: string) => {
-    const r = await api("/api/booking/manage", { ref, action: "cancel" });
-    const j = await r.json();
     setAsking("");
-    if (!r.ok) return setToast({ id: Date.now(), title: "Not cancelled", text: j.error });
+    try {
+      const r = await api("/api/booking/manage", { ref, action: "cancel" });
+      if (!r.ok) return setToast({ id: Date.now(), title: "Not cancelled", text: (await r.json()).error });
+    } catch { return setToast({ id: Date.now(), title: "Not cancelled", text: "We could not reach the server. Check your connection and try again." }); }
     const list = meetings.filter((x) => x.ref !== ref);
     setMeetings(list); keep(list); loadBusy();
     setToast({ id: Date.now(), title: "Cancelled", text: "That time is free again." });
