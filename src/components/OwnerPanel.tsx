@@ -10,6 +10,8 @@ export default function OwnerPanel() {
   const [rows, setRows] = useState<Row[] | null>(null);
   const [error, setError] = useState("");
   const [asking, setAsking] = useState(0);
+  const [changing, setChanging] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [who, setWho] = useState("All files");
 
   const load = useCallback(async () => {
@@ -24,6 +26,16 @@ export default function OwnerPanel() {
     const r = await send({ action: "login", password: new FormData(e.currentTarget).get("password") });
     if (!r.ok) return setError((await r.json()).error);
     load();
+  }
+
+  async function change(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = e.currentTarget, f = new FormData(form), others = f.get("others") === "on";
+    if (f.get("next") !== f.get("again")) return setMsg({ ok: false, text: "The two new passwords do not match." });
+    const r = await send({ action: "password", current: f.get("current"), next: f.get("next"), others });
+    if (!r.ok) return setMsg({ ok: false, text: (await r.json()).error });
+    setChanging(false);
+    setMsg({ ok: true, text: others ? "Password changed. Other devices were signed out." : "Password changed." });
   }
 
   if (rows === null)
@@ -55,12 +67,27 @@ export default function OwnerPanel() {
           </div>
           <div className="flex flex-wrap gap-3">
             <button className="btn btn-brass" onClick={load}>Refresh</button>
-            <button className="btn btn-line" onClick={async () => { await send({ action: "logout" }); setRows(null); }}>Sign out</button>
+            <button className="btn btn-line" onClick={() => { setChanging(!changing); setMsg(null); }}>Change password</button>
+            <button className="btn btn-line" onClick={async () => { await send({ action: "logout" }); setRows(null); setChanging(false); setMsg(null); }}>Sign out</button>
           </div>
         </div>
       </header>
 
       <div className="wrap pb-24">
+      {changing && (
+        <form onSubmit={change} className="folder mt-8 grid max-w-md gap-4">
+          <h2 className="m-0 text-2xl">Change password</h2>
+          <label className="grid"><span className="legend">Current password</span><input name="current" type="password" autoComplete="current-password" required className="field" /></label>
+          <label className="grid"><span className="legend">New password (12 characters or more)</span><input name="next" type="password" autoComplete="new-password" required minLength={12} className="field" /></label>
+          <label className="grid"><span className="legend">Repeat the new password</span><input name="again" type="password" autoComplete="new-password" required minLength={12} className="field" /></label>
+          <label className="flex min-h-11 items-center gap-3"><input type="checkbox" name="others" defaultChecked className="size-5" />Sign out other devices</label>
+          <div className="flex flex-wrap gap-3">
+            <button className="btn">Save password</button>
+            <button type="button" className="btn btn-line" onClick={() => { setChanging(false); setMsg(null); }}>Close</button>
+          </div>
+        </form>
+      )}
+      {msg && <p role={msg.ok ? "status" : "alert"} className={`mt-4 font-semibold ${msg.ok ? "" : "text-red-800"}`}>{msg.text}</p>}
         <div className="tabs">
           {["All files", "Hartwell", "Rowe"].map((p) => <button key={p} className="folder-tab" aria-pressed={who === p} onClick={() => setWho(p)}>{p}</button>)}
         </div>
